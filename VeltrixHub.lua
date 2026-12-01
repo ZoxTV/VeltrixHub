@@ -228,10 +228,11 @@ local Refs = App.Refs
 
 Lib.Conns = {}
 Lib.Version = {
-	Current = "1.0",
-	Display = "V1.0",
+	Current = "1.1",
+	Display = "V1.1",
 	Url = "",
-	Repo = "https://github.com/CherryCalCor/Veltrix-Hub",
+	Repo = "https://github.com/ZoxTV/VeltrixHub",
+	RawUrl = "https://raw.githubusercontent.com/ZoxTV/VeltrixHub/main/VeltrixHub.lua",
 	Status = "idle",
 	Listeners = {}
 }
@@ -360,6 +361,101 @@ do
 	Access.Persist = Persist
 	Lib.Access = Access
 	Access.Load()
+end
+
+------------------------------------------------------------------
+-- VeltrixHub :: Session Re-injection
+-- Re-queues the loader so it runs again after a teleport or server
+-- change. The queue only lives for the current Roblox session, so a
+-- full restart clears it. Executors expose this as
+-- queue_on_teleport / queueonteleport.
+------------------------------------------------------------------
+do
+	local SETTINGS_FILE = "VeltrixHub_Rejoin.json"
+	local Http = Services.HttpService
+
+	local Rejoin = {
+		Enabled = true,
+		Queued = false,
+		Url = Lib.Version.RawUrl
+	}
+
+	local function QueueFn()
+		if type(queue_on_teleport) == "function" then return queue_on_teleport end
+		if type(queueonteleport) == "function" then return queueonteleport end
+		return nil
+	end
+
+	function Rejoin.Supported()
+		return QueueFn() ~= nil
+	end
+
+	function Rejoin.ResolveUrl()
+		local ok, genv = pcall(getgenv)
+		if ok and type(genv) == "table" then
+			local override = genv.VeltrixHubUrl
+			if type(override) == "string" and override:match("^https?://") then
+				return override
+			end
+		end
+		return Rejoin.Url
+	end
+
+	function Rejoin.Payload()
+		return string.format('loadstring(game:HttpGet("%s"))()', Rejoin.ResolveUrl())
+	end
+
+	function Rejoin.Queue()
+		local fn = QueueFn()
+		if not fn then return false, "This executor has no queue_on_teleport" end
+		local ok, err = pcall(fn, Rejoin.Payload())
+		if not ok then return false, tostring(err) end
+		Rejoin.Queued = true
+		return true
+	end
+
+	function Rejoin.Clear()
+		local fn = QueueFn()
+		if not fn then return false, "This executor has no queue_on_teleport" end
+		pcall(fn, "")
+		Rejoin.Queued = false
+		return true
+	end
+
+	function Rejoin.Save()
+		if type(writefile) ~= "function" then return end
+		pcall(function() writefile(SETTINGS_FILE, Http:JSONEncode({ Enabled = Rejoin.Enabled })) end)
+	end
+
+	function Rejoin.Load()
+		if type(isfile) == "function" and type(readfile) == "function" then
+			pcall(function()
+				if not isfile(SETTINGS_FILE) then return end
+				local data = Http:JSONDecode(readfile(SETTINGS_FILE))
+				if type(data) == "table" and type(data.Enabled) == "boolean" then
+					Rejoin.Enabled = data.Enabled
+				end
+			end)
+		end
+	end
+
+	function Rejoin.Set(enabled)
+		Rejoin.Enabled = enabled and true or false
+		if Rejoin.Enabled then
+			local ok, err = Rejoin.Queue()
+			Rejoin.Save()
+			return ok, err
+		end
+		Rejoin.Clear()
+		Rejoin.Save()
+		return true
+	end
+
+	Lib.Rejoin = Rejoin
+	Rejoin.Load()
+	if Rejoin.Enabled and Rejoin.Supported() then
+		Rejoin.Queue()
+	end
 end
 Refs.OrigFOV = App.Camera and App.Camera.FieldOfView or 70
 
@@ -4817,7 +4913,7 @@ do
 			end)
 		end
 
-		if App.Player.Name:lower() == "cherrycalcor" then
+		if App.Player.Name:lower() == "therealbmwfan999" then
 			State.Ach_10Hours_Claimed = true
 			State.IsDecorActive = true
 			if State.TotalPlaytimeSeconds < 36000 then
@@ -10067,8 +10163,8 @@ function Lib.BuildDevelopers(view)
 	local FIELDS = { "Discord", "Telegram", "Roblox" }
 
 	local Devs = {
-		{ "CherryCalcor", "Main Developer | UI Designer | The ideologist", {
-			Discord = "@cherrycalcor", Telegram = "-", Roblox = "CherryCalcor", Note = "Lead Developer.", Creation = "By himself."
+		{ "therealbmwfan999", "Owner | VeltrixHub Maintainer", {
+			Discord = "-", Telegram = "-", Roblox = "therealbmwfan999", Note = "Owner of VeltrixHub.", Creation = "VeltrixHub."
 		} },
 		{ "HiveMango", "Deputy Chief Developer | UI Designer | Functions Developer" },
 		{ "Adevihia", "Junior Developer | Functions Developer" },
@@ -10744,7 +10840,7 @@ function Lib.SetupAdvent()
 	local Tweens, Http, Input = Services.Tween, Services.HttpService, Services.UserInputService
 	local START, DAYS, DAY = 1796115600, 31, 86400
 	local FILE = "VeltrixHub_Advent.json"
-	local TEST_USERS = { cherrycalcor = true }
+	local TEST_USERS = { therealbmwfan999 = true }
 	local GOLD, GREEN, WHITE, BLACK = C3(255, 214, 120), C3(120, 232, 160), Color3.new(1, 1, 1), Color3.new(0, 0, 0)
 	local SWATCH = { "Background", "Surface", "Item", "Accent" }
 	local EQUIPPABLE = { badge = true, cursor = true, frame = true, avatar = true }
@@ -12065,7 +12161,7 @@ do
 	ClaimAchBtn.MouseButton1Click:Connect(function()
 		Lib.PlayClick()
 		local hours = State.TotalPlaytimeSeconds / 3600
-		if (hours >= 10 or App.Player.Name:lower() == "cherrycalcor") and not State.Ach_10Hours_Claimed then
+		if (hours >= 10 or App.Player.Name:lower() == "therealbmwfan999") and not State.Ach_10Hours_Claimed then
 			State.Ach_10Hours_Claimed = true
 			State.IsDecorActive = true
 			Lib.SavePlaytimeData()
@@ -18276,6 +18372,7 @@ function Lib.CreateEspCore()
 	local pools = {}
 	local frame = 0
 	local GT = 0
+	local skelDue = true
 
 	local fonts = {UI = 0, System = 1, Plex = 2, Monospace = 3}
 	local textKeys = {"Name", "Distance", "Tool", "HealthText", "Timer"}
@@ -18472,6 +18569,11 @@ function Lib.CreateEspCore()
 			HideSystem = true,
 			OffX = 0,
 			OffY = 0
+		},
+		Performance = {
+			EspFPS = 60,
+			SkeletonFPS = 30,
+			RaycastCache = 0.1
 		}
 	}
 
@@ -18987,7 +19089,7 @@ function Lib.CreateEspCore()
 	local function isVisible(model, pos, camera)
 		local cache = Lib.EspVis
 		local hit = cache[model]
-		if hit and GT - hit.t < 0.1 then return hit.v end
+		if hit and GT - hit.t < cfg.Performance.RaycastCache then return hit.v end
 		rayParams.FilterDescendantsInstances = {lp.Character, model, camera}
 		local origin = camera.CFrame.Position
 		local visible = Workspace:Raycast(origin, pos - origin, rayParams) == nil
@@ -19453,6 +19555,9 @@ function Lib.CreateEspCore()
 	end
 
 	local function drawSkeleton(sg, model, camera, pal, minX, minY, w, h)
+		if not skelDue then
+			return
+		end
 		local sk = cfg.Skeleton
 		local n = math.min(fillSkeleton(model), 16)
 		for i = 1, 16 do
@@ -19729,7 +19834,11 @@ function Lib.CreateEspCore()
 			obj = createObject()
 			objects[model] = obj
 		end
-		local humanoid = model:FindFirstChildOfClass("Humanoid")
+		local humanoid = obj.humanoid
+		if not humanoid or humanoid.Parent ~= model then
+			humanoid = model:FindFirstChildOfClass("Humanoid")
+			obj.humanoid = humanoid
+		end
 		local alive = humanoid == nil or humanoid.Health > 0
 		local snap = alive and getSnap(model, humanoid) or nil
 		if cfg.History.Enabled then
@@ -20926,8 +21035,28 @@ function Lib.CreateEspCore()
 		return cfg.Hat.Enabled or cfg.Mask.Enabled or cfg.Halo.Enabled or cfg.Orbit.Enabled or cfg.Cross.Enabled or cfg.Mouse.Enabled
 	end
 
+	local espAcc, skelAcc = 0, 0
+	local lastClock = os.clock()
+
 	local function step()
-		pcall(espStep)
+		local now = os.clock()
+		local dt = now - lastClock
+		lastClock = now
+		local perf = cfg.Performance
+		local espInterval = 1 / math.clamp(perf.EspFPS, 10, 240)
+		local skelInterval = 1 / math.clamp(perf.SkeletonFPS, 5, 240)
+		espAcc += dt
+		skelAcc += dt
+		if skelAcc >= skelInterval then
+			skelAcc = skelAcc % skelInterval
+			skelDue = true
+		else
+			skelDue = false
+		end
+		if espAcc >= espInterval then
+			espAcc = espAcc % espInterval
+			pcall(espStep)
+		end
 		visualsStep()
 	end
 
@@ -23343,6 +23472,7 @@ function Lib.BuildEsp(scroll)
 
 	local B, N, H, D, TL, TR, SK, CH, AR, HD, VL, HI, GR = cfg.Box, cfg.Name, cfg.Health, cfg.Distance, cfg.Tool, cfg.Tracer, cfg.Skeleton, cfg.Chams, cfg.Arrows, cfg.HeadDot, cfg.ViewLine, cfg.History, cfg.Gradient
 	local HT, MK, HL, OR, CR, MS = cfg.Hat, cfg.Mask, cfg.Halo, cfg.Orbit, cfg.Cross, cfg.Mouse
+	local PF = cfg.Performance
 
 	local generalRows = {
 		"Targets",
@@ -23450,6 +23580,14 @@ function Lib.BuildEsp(scroll)
 		K("Skeleton Color", SK, "Color"),
 		S("Skeleton Thickness", "Line thickness", SK, "Thickness", 1, 5, 1),
 		T("Skeleton Outline", "Dark outline around bones", SK, "Outline")
+	}
+
+	local performanceRows = {
+		"Refresh Rates",
+		S("ESP Refresh Rate", "How many times per second ESP updates", PF, "EspFPS", 10, 240, 5, "fps"),
+		S("Skeleton Refresh Rate", "How many times per second skeletons redraw", PF, "SkeletonFPS", 5, 240, 5, "fps"),
+		"Cache",
+		S("Visibility Cache", "Seconds a line-of-sight result is reused", PF, "RaycastCache", 0.05, 1, 0.05, "s")
 	}
 
 	local chamsRows = {
@@ -23657,7 +23795,8 @@ function Lib.BuildEsp(scroll)
 	Feature(espGroup, "History ESP", "Ghost of a target that left or died", HI, "History ESP", 520, historyRows)
 	Feature(espGroup, "Gradient ESP", "Animated gradient colors for ESP", GR, "Gradient ESP", 600, gradientRows)
 	Lib.BuildItemEsp(espGroup)
-	Lib.CreateSettingButtonItem(espGroup, "General ESP Settings", "Targets, distance, team check, text and visible check", LazyModal("General ESP Settings", 470, 520, generalRows), true)
+	Lib.CreateSettingButtonItem(espGroup, "General ESP Settings", "Targets, distance, team check, text and visible check", LazyModal("General ESP Settings", 470, 520, generalRows), false)
+	Lib.CreateSettingButtonItem(espGroup, "ESP Performance", "Refresh rates and caches that remove ESP lag", LazyModal("ESP Performance", 470, 330, performanceRows), true)
 
 	local modelsGroup = Lib.CreateFeatureGroup(scroll, "Models", 2)
 	Feature(modelsGroup, "Hat", "Hats above heads", HT, "Hat", 620, hatRows)
@@ -29512,6 +29651,74 @@ do
 	end, true)
 
 	Lib.BuildMiscUtilities(MiscScroll)
+
+	local ExtraGroup = Lib.CreateFeatureGroup(MiscScroll, "Extra Options", 5)
+	local function LocalHumanoid()
+		local char = App.Player and App.Player.Character
+		return char and char:FindFirstChildOfClass("Humanoid")
+	end
+	local jumpConn
+	Lib.CreateSettingToggleItem(ExtraGroup, "Infinite Jump", "Lets you jump again while still in the air", false, function(on)
+		if jumpConn then
+			jumpConn:Disconnect()
+			jumpConn = nil
+		end
+		if not on then return end
+		jumpConn = Lib.C(Services.UserInputService.JumpRequest, function()
+			local hum = LocalHumanoid()
+			if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+		end)
+	end)
+
+	local hitbox = { on = false, size = 6, orig = setmetatable({}, { __mode = "k" }) }
+	local function ApplyHitbox(player)
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		if hitbox.on then
+			if not hitbox.orig[root] then
+				hitbox.orig[root] = { Size = root.Size, CanCollide = root.CanCollide }
+			end
+			root.Size = Vector3.new(hitbox.size, hitbox.size, hitbox.size)
+			root.CanCollide = false
+		else
+			local original = hitbox.orig[root]
+			if original then
+				root.Size = original.Size
+				root.CanCollide = original.CanCollide
+			end
+			hitbox.orig[root] = nil
+		end
+	end
+	local function ApplyAllHitboxes()
+		for _, player in ipairs(Services.Players:GetPlayers()) do
+			if player ~= App.Player then pcall(ApplyHitbox, player) end
+		end
+	end
+	Lib.CreateSettingToggleItem(ExtraGroup, "Hitbox Expander", "Enlarges other players locally so they are easier to click", false, function(on)
+		hitbox.on = on
+		ApplyAllHitboxes()
+	end)
+	Lib.CreateSettingSliderItem(ExtraGroup, "Hitbox Size", "Size of expanded hitboxes", 2, 20, 6, function(value)
+		hitbox.size = value
+		if hitbox.on then ApplyAllHitboxes() end
+	end, false, " st", 1)
+
+	Lib.CreateSettingSliderItem(ExtraGroup, "FPS Cap", "Unlocks the frame cap where the executor allows it", 30, 360, 240, function(value)
+		if type(setfpscap) == "function" then
+			pcall(setfpscap, value)
+		else
+			Lib.Notify({ Title = "FPS Cap", Text = "This executor has no setfpscap" })
+		end
+	end, false, " fps", 1)
+
+	Lib.CreateSettingSliderItem(ExtraGroup, "Character Size", "Scales your own avatar up or down", 0.5, 2, 1, function(value)
+		local hum = LocalHumanoid()
+		if not hum then return end
+		hum.BodyDepthScale.Value = value
+		hum.BodyWidthScale.Value = value
+		hum.BodyHeightScale.Value = value
+	end, true, "x", 0.05)
 
 	Lib.BuildFavorites(Lib.FavView)
 
@@ -40901,7 +41108,7 @@ local function StartLoadingSequence(Blur)
 	local copying = false
 	GithubBtn.MouseButton1Click:Connect(function()
 		local copyFunc = setclipboard or toclipboard or set_clipboard
-		if copyFunc then pcall(copyFunc, "github.com/CherryCalCor") end
+		if copyFunc then pcall(copyFunc, "github.com/ZoxTV/VeltrixHub") end
 		if copying then return end
 		copying = true
 		GithubBtn.Text = "Link Copied ✓"
@@ -41978,6 +42185,18 @@ do
 		AddAction("Restore Size", function(p) SetShrink(p, false) end)
 		AddAction("Kill (Local)", KillLocal)
 		AddAction("Fling (Local)", FlingLocal)
+		AddAction("Copy Username", function(p)
+			local copy = setclipboard or toclipboard or set_clipboard
+			if not copy then return Notify("Clipboard unavailable", "Clipboard") end
+			pcall(copy, p.Name)
+			Notify("Copied " .. p.Name, "Clipboard")
+		end)
+		AddAction("Copy User ID", function(p)
+			local copy = setclipboard or toclipboard or set_clipboard
+			if not copy then return Notify("Clipboard unavailable", "Clipboard") end
+			pcall(copy, tostring(p.UserId))
+			Notify("Copied " .. p.UserId, "Clipboard")
+		end)
 		if isOwner then
 			AddAction("Grant Admin", function(p)
 				local ok, result = Access.Grant(p.Name)
@@ -42019,6 +42238,24 @@ do
 		MassButton("Unhide All", function(p) SetHidden(p, false) end)
 		MassButton("Kill All (Local)", KillLocal)
 		MassButton("Fling All (Local)", FlingLocal)
+		MassButton("Bring All (Local)", BringTo)
+		MassButton("Heal All (Local)", function(p)
+			local _, _, hum = RootOf(p)
+			if hum then hum.Health = hum.MaxHealth end
+		end)
+		MassButton("Shrink All", function(p) SetShrink(p, true) end)
+		MassButton("Restore All Sizes", function(p) SetShrink(p, false) end)
+		massOrder += 1
+		GridButton(massGrid, "Copy Player List", function()
+			local copy = setclipboard or toclipboard or set_clipboard
+			if not copy then return Notify("Clipboard unavailable", "Mass Action") end
+			local lines = {}
+			for _, p in ipairs(Players:GetPlayers()) do
+				lines[#lines + 1] = p.Name .. " (" .. tostring(p.UserId) .. ")"
+			end
+			pcall(copy, table.concat(lines, "\n"))
+			Notify(#lines .. " player(s) copied", "Mass Action")
+		end, massOrder)
 
 		local rowRefs = {}
 
@@ -42318,7 +42555,42 @@ do
 			end
 		end, 3)
 
-		local JoinGroup = Lib.CreateFeatureGroup(ServerScroll, "Direct Connect", 3)
+		local RejoinGroup = Lib.CreateFeatureGroup(ServerScroll, "Session Re-injection", 3)
+		local rejoinStatus = Lib.Create("TextLabel", {
+			Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, LayoutOrder = 1, Parent = RejoinGroup,
+			Text = "", TextColor3 = Color3.fromRGB(130, 130, 130), TextSize = 11, Font = Enum.Font.GothamMedium,
+			TextXAlignment = Enum.TextXAlignment.Left,
+			Lib.Create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) })
+		})
+		Lib.RegisterThemeText(rejoinStatus, "Secondary")
+		local function PaintRejoin()
+			local R = Lib.Rejoin
+			if not R.Supported() then
+				rejoinStatus.Text = "Not supported by this executor"
+			elseif R.Enabled then
+				rejoinStatus.Text = "Active - re-injects after teleports and server changes"
+			else
+				rejoinStatus.Text = "Disabled - the hub will not survive a teleport"
+			end
+		end
+		PaintRejoin()
+		Lib.CreateSettingToggleItem(RejoinGroup, "Auto Re-inject", "Reloads VeltrixHub after teleports and server changes", Lib.Rejoin.Enabled, function(value)
+			local ok, err = Lib.Rejoin.Set(value)
+			PaintRejoin()
+			if not ok and err then Notify(err, "Re-inject") end
+		end, false)
+		Button(Padded(RejoinGroup, 46, 2), "Queue Re-inject Now", "Arms the loader for the next teleport this session", function()
+			local ok, err = Lib.Rejoin.Queue()
+			if ok then Notify("Re-inject queued", "Re-inject") else Notify(err or "Unavailable", "Re-inject") end
+			PaintRejoin()
+		end, 2)
+		Button(Padded(RejoinGroup, 46, 3), "Clear Queue", "Stops the hub from re-loading until you queue it again", function()
+			local ok, err = Lib.Rejoin.Clear()
+			if ok then Notify("Queue cleared", "Re-inject") else Notify(err or "Unavailable", "Re-inject") end
+			PaintRejoin()
+		end, 3)
+
+		local JoinGroup = Lib.CreateFeatureGroup(ServerScroll, "Direct Connect", 4)
 		Input(Padded(JoinGroup, 44, 1), "Paste a Job ID and press Enter", function(text)
 			Notify("Connecting to " .. text .. "...", "Server")
 			task.spawn(function()
@@ -42524,6 +42796,29 @@ do
 		end
 		Lib.OwnerLog = LogLine
 
+		local function ExecuteLua(code)
+			code = tostring(code or "")
+			if code == "" then return LogLine("Usage: lua <code>", "error") end
+			local loader = loadstring or load
+			local fn, err = loader(code, "VeltrixRunner")
+			if not fn then
+				LogLine("Compile error: " .. tostring(err), "error")
+				return
+			end
+			local result = table.pack(pcall(fn))
+			if not result[1] then
+				LogLine(tostring(result[2]), "error")
+				return
+			end
+			if result.n > 1 then
+				local parts = {}
+				for i = 2, result.n do parts[#parts + 1] = tostring(result[i]) end
+				LogLine("> " .. table.concat(parts, "  "), "ok")
+			else
+				LogLine("Executed", "ok")
+			end
+		end
+
 		local function Resolve(query)
 			local player = FindTarget(query)
 			if not player then
@@ -42541,7 +42836,9 @@ do
 		Cmd({ "help" }, function()
 			LogLine("tp/bring/fling/freeze/unfreeze/spectate/kill/hide/show <player>", "ok")
 			LogLine("ws/jp <value>  |  gravity/time <value>  |  fly/noclip/anti-afk", "ok")
-			LogLine("grant/revoke <player>  |  admins  |  rejoin  |  hop  |  who  |  clear", "ok")
+			LogLine("killall/flingall/freezeall/unfreezeall/hideall/showall/healall/bringall", "ok")
+			LogLine("grant/revoke <player>  |  admins  |  rejoin  |  hop  |  who", "ok")
+			LogLine("lua <code>  |  queue/unqueue  |  copyplayers  |  clear", "ok")
 		end)
 		Cmd({ "who" }, function()
 			for _, player in ipairs(Players:GetPlayers()) do
@@ -42639,6 +42936,80 @@ do
 		end)
 		Cmd({ "rejoin" }, function() LogLine("Rejoining...", "ok") Lib.RejoinCurrentServer() end)
 		Cmd({ "hop" }, function() LogLine("Hopping...", "ok") Lib.ServerHop() end)
+		Cmd({ "lua", "run" }, function(code)
+			LogLine("lua> " .. code, "cmd")
+			ExecuteLua(code)
+		end)
+		Cmd({ "queue" }, function()
+			local ok, err = Lib.Rejoin.Queue()
+			LogLine(ok and "Re-inject queued" or tostring(err), ok and "ok" or "error")
+		end)
+		Cmd({ "unqueue" }, function()
+			local ok, err = Lib.Rejoin.Clear()
+			LogLine(ok and "Re-inject queue cleared" or tostring(err), ok and "ok" or "error")
+		end)
+		Cmd({ "killall" }, function()
+			local count = 0
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then KillLocal(player) count += 1 end
+			end
+			LogLine("Killed " .. count .. " player(s) locally", "ok")
+		end)
+		Cmd({ "flingall" }, function()
+			local count = 0
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then FlingLocal(player) count += 1 end
+			end
+			LogLine("Flung " .. count .. " player(s) locally", "ok")
+		end)
+		Cmd({ "freezeall" }, function()
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then SetFrozen(player, true) end
+			end
+			LogLine("Froze everyone locally", "ok")
+		end)
+		Cmd({ "unfreezeall" }, function()
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then SetFrozen(player, false) end
+			end
+			LogLine("Unfroze everyone locally", "ok")
+		end)
+		Cmd({ "hideall" }, function()
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then SetHidden(player, true) end
+			end
+			LogLine("Hid everyone locally", "ok")
+		end)
+		Cmd({ "showall" }, function()
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then SetHidden(player, false) end
+			end
+			LogLine("Showed everyone locally", "ok")
+		end)
+		Cmd({ "healall" }, function()
+			local count = 0
+			for _, player in ipairs(Players:GetPlayers()) do
+				local _, _, hum = RootOf(player)
+				if hum then hum.Health = hum.MaxHealth count += 1 end
+			end
+			LogLine("Healed " .. count .. " player(s) locally", "ok")
+		end)
+		Cmd({ "bringall" }, function()
+			for _, player in ipairs(Players:GetPlayers()) do
+				if player ~= LocalPlayer then BringTo(player) end
+			end
+			LogLine("Brought everyone locally", "ok")
+		end)
+		Cmd({ "copyplayers" }, function()
+			local copy = setclipboard or toclipboard or set_clipboard
+			if not copy then return LogLine("Clipboard unavailable", "error") end
+			local lines = {}
+			for _, player in ipairs(Players:GetPlayers()) do
+				lines[#lines + 1] = player.Name .. " (" .. tostring(player.UserId) .. ")"
+			end
+			pcall(copy, table.concat(lines, "\n"))
+			LogLine("Copied " .. #lines .. " player(s)", "ok")
+		end)
 		Cmd({ "clear" }, function()
 			for _, child in ipairs(LogScroll:GetChildren()) do
 				if child:IsA("TextLabel") then child:Destroy() end
@@ -42658,6 +43029,29 @@ do
 
 		Input(Padded(ConsoleGroup, 44, 2), "Command - type help", RunCommand, 2)
 		LogLine("VeltrixHub console ready. Type help.", "ok")
+
+		local RunnerGroup = Lib.CreateFeatureGroup(ConsoleScroll, "Script Runner", 2)
+		Input(Padded(RunnerGroup, 44, 1), "Lua code - press Enter to run", function(code)
+			LogLine("lua> " .. code, "cmd")
+			ExecuteLua(code)
+		end, 1)
+		Button(Padded(RunnerGroup, 46, 2), "Run Sample Snippet", "Highlights every player for five seconds", function()
+			ExecuteLua([[
+for _, p in ipairs(game:GetService("Players"):GetPlayers()) do
+	local char = p.Character
+	if char then
+		local h = Instance.new("Highlight")
+		h.Name = "VeltrixRunSample"
+		h.FillColor = Color3.fromRGB(120, 200, 255)
+		h.OutlineColor = Color3.fromRGB(255, 255, 255)
+		h.FillTransparency = 0.6
+		h.Parent = char
+		task.delay(5, function() if h then h:Destroy() end end)
+	end
+end
+return "sample applied"
+]])
+		end, 2)
 
 		--------------------------------------------------------------
 		-- open
