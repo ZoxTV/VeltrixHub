@@ -1,9 +1,18 @@
+-- BUILD: XENO-HARDENED-9 (Fisch tab, only shows in Fisch)
 do
 	local env = type(getgenv) == "function" and getgenv() or _G
 	local ok, busy = pcall(function()
 		local prev = env.VeltrixHubInstance
 		if not prev then return false end
-		if prev.Ready then return prev.Gui ~= nil and prev.Gui.Parent ~= nil end
+		if prev.Ready then
+			local samePlace = prev.PlaceId == nil or prev.PlaceId == game.PlaceId
+			local sameJob = prev.JobId == nil or prev.JobId == (game.JobId or "")
+			if samePlace and sameJob and prev.Gui ~= nil and prev.Gui.Parent ~= nil then return true end
+			-- Stale instance left over from the lobby or a previous server.
+			pcall(function() if prev.Gui then prev.Gui:Destroy() end end)
+			env.VeltrixHubInstance = nil
+			return false
+		end
 		return os.clock() - prev.Time < 60
 	end)
 	if ok and busy then
@@ -12,28 +21,60 @@ do
 		end)
 		return
 	end
-	env.VeltrixHubInstance = { Time = os.clock() }
+	env.VeltrixHubInstance = { Time = os.clock(), PlaceId = game.PlaceId, JobId = game.JobId or "" }
 end
 
-local Services = {
-	Players = game:GetService("Players"),
-	Tween = game:GetService("TweenService"),
-	Run = game:GetService("RunService"),
-	Stats = game:GetService("Stats"),
-	HttpService = game:GetService("HttpService"),
-	InsertService = game:GetService("InsertService"),
-	Lighting = game:GetService("Lighting"),
-	Workspace = game:GetService("Workspace"),
-	Teleport = game:GetService("TeleportService"),
-	UserInputService = game:GetService("UserInputService"),
-	GuiService = game:GetService("GuiService"),
-	VirtualUser = game:GetService("VirtualUser"),
-	SoundService = game:GetService("SoundService")
-}
+local function BootFailure(title, detail)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = title, Text = detail, Duration = 8 })
+	end)
+	warn("[VeltrixHub] " .. title .. ": " .. detail)
+end
+
+local function Boot(phase, fn)
+	local ok, err = pcall(fn)
+	if not ok then BootFailure("VeltrixHub " .. phase .. " failed", tostring(err):sub(1, 180)) end
+	return ok
+end
+
+local Services
+Boot("initialization", function()
+	Services = {
+		Players = game:GetService("Players"),
+		Tween = game:GetService("TweenService"),
+		Run = game:GetService("RunService"),
+		Stats = game:GetService("Stats"),
+		HttpService = game:GetService("HttpService"),
+		InsertService = game:GetService("InsertService"),
+		Lighting = game:GetService("Lighting"),
+		Workspace = game:GetService("Workspace"),
+		Teleport = game:GetService("TeleportService"),
+		UserInputService = game:GetService("UserInputService"),
+		GuiService = game:GetService("GuiService"),
+		VirtualUser = game:GetService("VirtualUser"),
+		SoundService = game:GetService("SoundService")
+	}
+end)
+local LocalPlayer = Services.Players.LocalPlayer
+for _ = 1, 200 do
+	if LocalPlayer then break end
+	task.wait(0.05)
+	LocalPlayer = Services.Players.LocalPlayer
+end
+local Camera = Services.Workspace.CurrentCamera
+for _ = 1, 200 do
+	if Camera then break end
+	task.wait(0.05)
+	Camera = Services.Workspace.CurrentCamera
+end
+if not LocalPlayer or not Camera then
+	BootFailure("VeltrixHub cannot start", "Waiting for LocalPlayer/Camera timed out in this game.")
+	return
+end
 
 local App = {
-	Player = Services.Players.LocalPlayer,
-	Camera = Services.Workspace.CurrentCamera,
+	Player = LocalPlayer,
+	Camera = Camera,
 
 	UI = {
 		Screen = nil,
@@ -150,6 +191,8 @@ local App = {
 		AntiAFK = false,
 		Noclip = false,
 		AutoReconnect = false,
+		AutoItemPickup = false,
+		SafeMode = true,
 		InvisFE = false,
 		FOV = 70,
 		BunnyHop = false,
@@ -453,16 +496,131 @@ do
 
 	Lib.Rejoin = Rejoin
 	Rejoin.Load()
+
+	local function ExecutorLabel()
+		if type(getexecutorname) == "function" then
+			local ok, name = pcall(getexecutorname)
+			if ok and type(name) == "string" then return name:lower() end
+		end
+		if type(identifyexecutor) == "function" then
+			local ok, name = pcall(identifyexecutor)
+			if ok and type(name) == "string" then return name:lower() end
+		end
+		return ""
+	end
+
+	local env = type(getgenv) == "function" and getgenv() or _G
+	local label = ExecutorLabel()
+	Rejoin.IsXeno = label:find("xeno", 1, true) ~= nil
+	Rejoin.SafetyDisabled = Rejoin.IsXeno and env.VeltrixHubForceRejoin ~= true
+	if env.VeltrixHubSkipAutoRejoin then Rejoin.Enabled = false end
+
 	if Rejoin.Enabled and Rejoin.Supported() then
-		Rejoin.Queue()
+		if Rejoin.SafetyDisabled then
+			-- Xeno can crash if queue_on_teleport is called during startup.
+			-- Arm it only when the game actually teleports us (lobby -> match).
+			local player = LocalPlayer or (Services.Players and Services.Players.LocalPlayer)
+			if player and player.OnTeleport then
+				pcall(function()
+					Rejoin.TeleportConn = player.OnTeleport:Connect(function(state)
+						if not Rejoin.Enabled then return end
+						if state == Enum.TeleportState.Started or state == Enum.TeleportState.Inited then
+							task.defer(function()
+								if Rejoin.Enabled and Rejoin.Supported() then Rejoin.Queue() end
+							end)
+						end
+					end)
+				end)
+			end
+		else
+			task.delay(5, function()
+				if Rejoin.Enabled and Rejoin.Supported() then Rejoin.Queue() end
+			end)
+		end
 	end
 end
 Refs.OrigFOV = App.Camera and App.Camera.FieldOfView or 70
+
+do
+	local function RefreshCamera()
+		local cam = Services.Workspace.CurrentCamera
+		if cam then
+			App.Camera = cam
+			if Refs.OrigFOV == nil then Refs.OrigFOV = cam.FieldOfView end
+		end
+		return App.Camera
+	end
+	Lib.RefreshCamera = RefreshCamera
+	Lib.C(Services.Workspace:GetPropertyChangedSignal("CurrentCamera"), function()
+		RefreshCamera()
+	end)
+	RefreshCamera()
+end
 
 function Lib.C(signal, callback)
 	local connection = signal:Connect(callback)
 	Lib.Conns[#Lib.Conns + 1] = connection
 	return connection
+end
+
+-- Team Check that also understands games with custom team systems.
+-- Roblox Player.Team is often nil, so also compare TeamColor, player/character
+-- attributes and common team value objects.
+do
+	local TEAM_ATTRS = { "Team", "TeamName", "team", "Gang", "Clan", "Faction", "Squad", "Role" }
+	local DEFAULT_COLOR = "Medium stone grey"
+
+	local function Add(out, prefix, value)
+		if value == nil then return end
+		local text = tostring(value)
+		if text ~= "" then out[#out + 1] = prefix .. ":" .. text end
+	end
+
+	local function TeamKeys(player)
+		local out = {}
+		if not player then return out end
+		if player.Team then Add(out, "team", player.Team.Name or tostring(player.Team)) end
+		if player.TeamColor and player.TeamColor.Name ~= DEFAULT_COLOR then
+			Add(out, "color", tostring(player.TeamColor.Number or player.TeamColor.Name))
+		end
+		local ok, attr = pcall(function()
+			for _, name in ipairs(TEAM_ATTRS) do
+				Add(out, "attr:" .. name, player:GetAttribute(name))
+			end
+		end)
+		if not ok then
+			for _, name in ipairs(TEAM_ATTRS) do
+				local success, value = pcall(function() return player:GetAttribute(name) end)
+				if success then Add(out, "attr:" .. name, value) end
+			end
+		end
+		local char = player.Character
+		if char then
+			for _, name in ipairs(TEAM_ATTRS) do
+				local success, value = pcall(function() return char:GetAttribute(name) end)
+				if success then Add(out, "char:" .. name, value) end
+			end
+			for _, name in ipairs(TEAM_ATTRS) do
+				local obj = char:FindFirstChild(name) or char:FindFirstChild(name .. "Value")
+				if obj then
+					local success, value = pcall(function() return obj.Value end)
+					if success then Add(out, "obj:" .. name, value) end
+				end
+			end
+		end
+		return out
+	end
+
+	function Lib.SameTeam(a, b)
+		if not a or not b or a == b then return false end
+		local ka, kb = TeamKeys(a), TeamKeys(b)
+		for i = 1, #ka do
+			for j = 1, #kb do
+				if ka[i] == kb[j] then return true end
+			end
+		end
+		return false
+	end
 end
 
 local ClickSound = Instance.new("Sound")
@@ -16843,6 +17001,34 @@ do
 		end
 	end)
 
+	local pickupPart, pickupClock = nil, 0
+	Lib.C(Services.Run.Heartbeat, function()
+		if not State.AutoItemPickup then return end
+		local now = os.clock()
+		if now - pickupClock < 0.25 then return end
+		pickupClock = now
+		local char = App.Player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if not root then return end
+		if not pickupPart or pickupPart.Parent ~= Services.Workspace then
+			pickupPart = nil
+			for _, obj in ipairs(Services.Workspace:GetDescendants()) do
+				if obj:IsA("Tool") or obj:IsA("BasePart") and (obj.Name:lower():find("coin") or obj.Name:lower():find("gem") or obj.Name:lower():find("drop")) then
+					if obj:FindFirstChild("Handle") or obj:IsA("BasePart") then
+						pickupPart = obj:IsA("Tool") and obj.Handle or obj
+						break
+					end
+				end
+			end
+		end
+		if pickupPart then
+			local dist = (pickupPart.Position - root.Position).Magnitude
+			if dist < 150 then
+				root.CFrame = CFrame.new(pickupPart.Position + Vector3.new(0, 2, 0))
+			end
+		end
+	end)
+
 	local noclipParts, noclipChar, noclipClock = {}, nil, 0
 
 	Lib.C(Services.Run.Stepped, function()
@@ -17804,10 +17990,10 @@ function Lib.BuildCombat(scroll)
 				end
 			end
 			if C.Players then
-				local team = C.TeamCheck and LocalPlayer.Team
 				for _, plr in ipairs(Players:GetPlayers()) do
 					local char = plr.Character
-					if plr ~= LocalPlayer and char and char ~= LocalPlayer.Character and not (team and plr.Team == team) then
+					if plr ~= LocalPlayer and char and char ~= LocalPlayer.Character
+						and not (C.TeamCheck and Lib.SameTeam(LocalPlayer, plr)) then
 						local hum = char:FindFirstChildOfClass("Humanoid")
 						if hum and hum.Health > 0 then candList[#candList + 1] = char end
 					end
@@ -18949,7 +19135,7 @@ function Lib.CreateEspCore()
 	end
 
 	local function teamBlocked(pl)
-		return cfg.TeamCheck and lp.Team ~= nil and pl.Team == lp.Team
+		return cfg.TeamCheck and Lib.SameTeam(lp, pl)
 	end
 
 	local function collectTargets()
@@ -29078,6 +29264,10 @@ do
 	Def({ "invis", "invisible" }, "", "Toggle Invisibility", "none", false, Flip("Invisibility"))
 	Def({ "afk", "antiafk" }, "", "Toggle Anti-AFK", "none", false, Flip("Anti-AFK"))
 	Def({ "boost", "boostfps" }, "", "Toggle Boost FPS", "none", false, Flip("Boost FPS"))
+	Def({ "unload", "stop" }, "", "Unload VeltrixHub and remove every drawing", "none", false, function()
+		task.defer(function() pcall(Lib.Unload) end)
+		return Loc("Unloading...", "Выгружаем...")
+	end)
 
 	Def({ "toggle", "t" }, "<feature>", "Toggle any feature", "feature", true, function(_, raw)
 		local title = FindFeature(raw)
@@ -29544,6 +29734,289 @@ do
 		Lib.BuildCamera(MakeScroll(CameraView))
 	end
 
+	-- Fisch (only shown in Fisch)
+	do
+		local function GetServiceSafe(name)
+			local ok, svc = pcall(game.GetService, game, name)
+			return ok and svc or nil
+		end
+		local RS = GetServiceSafe("ReplicatedStorage")
+		local VU = GetServiceSafe("VirtualUser")
+		local GuiService = GetServiceSafe("GuiService")
+
+		local function IsFischGame()
+			local ids = { [16732694052]=true, [131716211654599]=true, [116792427787959]=true, [72907489978215]=true, [15727733587]=true }
+			if ids[game.PlaceId] then return true end
+			local ok, info = pcall(function()
+				return GetServiceSafe("MarketplaceService"):GetProductInfo(game.PlaceId)
+			end)
+			if ok and info and type(info.Name) == "string" and info.Name:lower():find("fisch", 1, true) then return true end
+			return RS and RS:FindFirstChild("events") ~= nil and (workspace:FindFirstChild("zones") ~= nil or workspace:FindFirstChild("world") ~= nil)
+		end
+
+		local function BuildFisch(scroll)
+			local cfg = { AutoCast=false, AutoShake=false, AutoReel=false, AutoSell=false, AutoEquipRod=false, AutoAppraise=false, FreezeChar=false, NoAfk=true, WalkOnWater=false, InfiniteOxygen=false, InstantBob=false }
+			local running = {}
+			local function flag(name) cfg[name] = not not cfg[name]; return cfg[name] end
+
+			local function notify(msg) Lib.Notify({ Title = "Fisch", Text = msg }) end
+
+			local function findRemote(...)
+				if not RS then return nil end
+				local names = {...}
+				for _, n in ipairs(names) do
+					local r = RS:FindFirstChild(n, true)
+					if r and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then return r end
+				end
+				local events = RS:FindFirstChild("events") or RS
+				for _, n in ipairs(names) do
+					local r = events:FindFirstChild(n, true)
+					if r and (r:IsA("RemoteEvent") or r:IsA("RemoteFunction")) then return r end
+				end
+				return nil
+			end
+
+			local function fire(remote, ...)
+				if not remote then return false end
+				local args = { ... }
+				local ok = pcall(function()
+					if remote:IsA("RemoteEvent") then remote:FireServer(table.unpack(args)) else remote:InvokeServer(table.unpack(args)) end
+				end)
+				return ok
+			end
+
+			local function getChar()
+				return App.Player and App.Player.Character
+			end
+			local function getHum()
+				local c = getChar(); return c and c:FindFirstChildOfClass("Humanoid")
+			end
+			local function getRoot()
+				local c = getChar(); return c and c:FindFirstChild("HumanoidRootPart")
+			end
+
+			local function getRod()
+				local c = getChar()
+				if c then
+					for _,t in ipairs(c:GetChildren()) do if t:IsA("Tool") and (t.Name:lower():find("rod") or t:FindFirstChild("events")) then return t end end
+				end
+				local bp = App.Player and App.Player:FindFirstChildOfClass("Backpack")
+				if bp then
+					for _,t in ipairs(bp:GetChildren()) do if t:IsA("Tool") and (t.Name:lower():find("rod") or t:FindFirstChild("events")) then return t end end
+				end
+				return nil
+			end
+
+			local function equipRod()
+				local rod = getRod()
+				if rod and rod.Parent ~= getChar() then
+					local hum = getHum()
+					if hum then pcall(function() hum:EquipTool(rod) end) end
+				end
+				return rod
+			end
+
+			local function pressShake()
+				local pg = App.Player and App.Player:FindFirstChildOfClass("PlayerGui")
+				if not pg then return false end
+				local clicked = false
+				for _,gui in ipairs(pg:GetDescendants()) do
+					if gui:IsA("ImageButton") and gui.Visible and (gui.Name:lower():find("shake") or (gui.Parent and gui.Parent.Name:lower():find("shake"))) then
+						pcall(function()
+							if firesignal then firesignal(gui.MouseButton1Click) end
+							if firesignal then firesignal(gui.Activated) end
+							if getconnections then
+								for _,c in ipairs(getconnections(gui.MouseButton1Click)) do pcall(function() c:Fire() end) end
+								for _,c in ipairs(getconnections(gui.Activated)) do pcall(function() c:Fire() end) end
+							end
+						end)
+						clicked = true
+					end
+				end
+				local shakeRemote = findRemote("shake", "ShakeButton", "Shake")
+				if shakeRemote and shakeRemote:IsA("RemoteEvent") then
+					pcall(function() shakeRemote:FireServer() end)
+					clicked = true
+				end
+				return clicked
+			end
+
+			local function doCast()
+				local rod = getRod() or equipRod()
+				if not rod then return end
+				local args = {100, 1}
+				local ev = rod:FindFirstChild("events", true)
+				local cast = ev and ev:FindFirstChild("cast") or findRemote("cast", "Cast")
+				if cast then fire(cast, table.unpack(args)) end
+			end
+
+			local function doReel()
+				local reel = findRemote("reelfinished", "ReelFinished", "reel", "Reel")
+				if reel then fire(reel, 100, true) end
+				local pg = App.Player and App.Player:FindFirstChildOfClass("PlayerGui")
+				if pg then
+					for _,gui in ipairs(pg:GetDescendants()) do
+						if gui:IsA("TextButton") or gui:IsA("ImageButton") then
+							local n = gui.Name:lower()
+							if gui.Visible and (n:find("reel") or n:find("catch")) then
+								pcall(function() if firesignal then firesignal(gui.MouseButton1Click) end end)
+							end
+						end
+					end
+				end
+			end
+
+			local function doSell()
+				local sell = findRemote("SellAll", "sellall", "Sell", "sell")
+				if sell then fire(sell) end
+			end
+
+			local function tpTo(pos)
+				local root = getRoot()
+				if root then root.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0)) end
+			end
+
+			local function zoneNames()
+				local out = {}
+				local zones = workspace:FindFirstChild("zones") or workspace:FindFirstChild("Zones") or workspace:FindFirstChild("world")
+				if zones then
+					for _,z in ipairs(zones:GetChildren()) do
+						if z:IsA("BasePart") then table.insert(out, {z.Name, z.Position}) end
+						if z:IsA("Model") then
+							local p = z.PrimaryPart or z:FindFirstChildWhichIsA("BasePart", true)
+							if p then table.insert(out, {z.Name, p.Position}) end
+						end
+						if z:IsA("Folder") then
+							for _,c in ipairs(z:GetDescendants()) do
+								if c:IsA("BasePart") and not c.Name:lower():find("water") then table.insert(out, {c.Name, c.Position}) break end
+							end
+						end
+					end
+				end
+				table.sort(out, function(a,b) return a[1] < b[1] end)
+				return out
+			end
+
+			local function toggleLoop(name, delay, fn)
+				if running[name] then running[name] = false running[name] = nil return end
+				running[name] = true
+				task.spawn(function()
+					while running[name] and not State.Unloaded do
+						pcall(fn)
+						task.wait(delay)
+					end
+				end)
+			end
+
+			local g1 = Lib.CreateFeatureGroup(scroll, "Auto Fishing", 1)
+			Lib.CreateSettingToggleItem(g1, "Auto Cast", "Automatically casts your rod", false, function(v)
+				cfg.AutoCast = v
+				if v then toggleLoop("cast", 1.5, function() if cfg.AutoCast then if cfg.AutoEquipRod then equipRod() end doCast() end end)
+				else running["cast"] = false end
+			end)
+			Lib.CreateSettingToggleItem(g1, "Auto Shake", "Automatically clicks shake buttons/remotes", false, function(v)
+				cfg.AutoShake = v
+				if v then toggleLoop("shake", 0.05, function() if cfg.AutoShake then pressShake() end end)
+				else running["shake"] = false end
+			end)
+			Lib.CreateSettingToggleItem(g1, "Auto Reel", "Attempts to auto-complete reel/catch", false, function(v)
+				cfg.AutoReel = v
+				if v then toggleLoop("reel", 0.25, function() if cfg.AutoReel then doReel() end end)
+				else running["reel"] = false end
+			end)
+			Lib.CreateSettingToggleItem(g1, "Auto Equip Rod", "Equips a rod automatically before casting", true, function(v) cfg.AutoEquipRod = v end, true)
+
+			local g2 = Lib.CreateFeatureGroup(scroll, "Economy / Utility", 2)
+			Lib.CreateSettingToggleItem(g2, "Auto Sell All", "Repeatedly fires sell remotes when found", false, function(v)
+				cfg.AutoSell = v
+				if v then toggleLoop("sell", 5, function() if cfg.AutoSell then doSell() end end)
+				else running["sell"] = false end
+			end)
+			Lib.CreateSettingButtonItem(g2, "Sell Now", "Try to sell all fish once", function() doSell(); notify("Sell attempted") end)
+			Lib.CreateSettingButtonItem(g2, "Equip Rod", "Equip the first rod found in backpack/character", function() local r = equipRod(); notify(r and ("Equipped " .. r.Name) or "No rod found") end, true)
+
+			local g3 = Lib.CreateFeatureGroup(scroll, "Movement / Safety", 3)
+			Lib.CreateSettingToggleItem(g3, "Freeze Character While Fishing", "Anchors your root part to avoid drifting", false, function(v)
+				cfg.FreezeChar = v
+				local root = getRoot(); if root then root.Anchored = v end
+			end)
+			Lib.CreateSettingToggleItem(g3, "Infinite Oxygen (best effort)", "Tries to keep oxygen/drown values full", false, function(v)
+				cfg.InfiniteOxygen = v
+				if v then toggleLoop("oxy", 1, function()
+					local c = getChar(); if not c then return end
+					for _,d in ipairs(c:GetDescendants()) do
+						if d:IsA("NumberValue") and (d.Name:lower():find("oxygen") or d.Name:lower():find("air") or d.Name:lower():find("breath")) then d.Value = 100 end
+					end
+					local pg = App.Player and App.Player:FindFirstChild("PlayerGui")
+					if pg then for _,d in ipairs(pg:GetDescendants()) do if d:IsA("NumberValue") and d.Name:lower():find("oxygen") then d.Value = 100 end end end
+				end) else running["oxy"] = false end
+			end)
+			Lib.CreateSettingToggleItem(g3, "Walk On Water (platform)", "Creates a platform under you at water level", false, function(v)
+				cfg.WalkOnWater = v
+				if not v then if workspace:FindFirstChild("VeltrixWaterPlatform") then workspace.VeltrixWaterPlatform:Destroy() end running["wow"] = false return end
+				local p = Instance.new("Part")
+				p.Name = "VeltrixWaterPlatform"
+				p.Size = Vector3.new(300, 1, 300)
+				p.Anchored = true
+				p.Transparency = 0.5
+				p.CanCollide = true
+				p.Position = Vector3.new(0, 100, 0)
+				p.Parent = workspace
+				toggleLoop("wow", 0.25, function()
+					local root = getRoot(); local plat = workspace:FindFirstChild("VeltrixWaterPlatform")
+					if root and plat then plat.Position = Vector3.new(root.Position.X, plat.Position.Y, root.Position.Z) end
+				end)
+			end)
+			Lib.CreateSettingButtonItem(g3, "Remove Water Platform", "Deletes the walk-on-water platform", function()
+				cfg.WalkOnWater = false; running["wow"] = false
+				local p = workspace:FindFirstChild("VeltrixWaterPlatform"); if p then p:Destroy() end
+			end, true)
+
+			local g4 = Lib.CreateFeatureGroup(scroll, "Teleports", 4)
+			local status = Lib.Create("TextLabel", { Size = UDim2.new(1,-20,0,20), BackgroundTransparency=1, Text="Scan zones, then click a teleport button.", TextColor3=Color3.fromRGB(160,160,160), TextSize=12, Font=Enum.Font.Gotham, TextXAlignment=Enum.TextXAlignment.Left, Parent=g4 })
+			local zoneHolder = Lib.Create("Frame", { Size = UDim2.new(1,0,0,0), AutomaticSize=Enum.AutomaticSize.Y, BackgroundTransparency=1, Parent=g4, LayoutOrder=99 })
+			Lib.Create("UIListLayout", { Parent = zoneHolder, Padding = UDim.new(0,6), SortOrder = Enum.SortOrder.LayoutOrder })
+			local function rebuildZones()
+				for _,c in ipairs(zoneHolder:GetChildren()) do if c:IsA("TextButton") then c:Destroy() end end
+				local zones = zoneNames()
+				status.Text = #zones > 0 and ("Found " .. #zones .. " zones/areas") or "No zones found (game may use different names)."
+				for i,z in ipairs(zones) do
+					if i <= 60 then
+						Lib.CreateSettingButtonItem(zoneHolder, "TP: " .. z[1], "Teleport to this zone/area", function() tpTo(z[2]) end)
+					end
+				end
+			end
+			Lib.CreateSettingButtonItem(g4, "Scan / Refresh Zones", "Find teleport locations from workspace", function() rebuildZones() end)
+			Lib.CreateSettingButtonItem(g4, "Teleport to Moosewood (fallback)", "Common Fisch spawn area", function() tpTo(Vector3.new(379, 134, 233)) end)
+			Lib.CreateSettingButtonItem(g4, "Teleport to Roslit (fallback)", "Common Fisch area", function() tpTo(Vector3.new(-1450, 133, 680)) end)
+			Lib.CreateSettingButtonItem(g4, "Teleport to Snowcap (fallback)", "Common Fisch area", function() tpTo(Vector3.new(2600, 135, 2400)) end, true)
+
+			local g5 = Lib.CreateFeatureGroup(scroll, "Misc", 5)
+			Lib.CreateSettingToggleItem(g5, "Anti-AFK", "Prevents idle kick while fishing", State.AntiAFK, function(v)
+				State.AntiAFK = v
+				Lib.SetAntiAFKStats(v)
+			end)
+			Lib.CreateSettingButtonItem(g5, "Copy PlaceId", "Copies current PlaceId for debugging", function()
+				local copy = setclipboard or toclipboard
+				if copy then copy(tostring(game.PlaceId)); notify("Copied PlaceId") else notify("No clipboard function") end
+			end, true)
+
+			notify("Fisch tab loaded. Features are best-effort and depend on game updates/executor support.")
+		end
+
+		task.spawn(function()
+			local ok, isFisch = pcall(IsFischGame)
+			if not ok or not isFisch or State.Unloaded then return end
+			local ok2, err = pcall(function()
+				local view = MakeFeaturesTab("Fisch", 484)
+				BuildFisch(MakeScroll(view))
+			end)
+			if not ok2 then
+				warn("[VeltrixHub] Fisch tab failed: " .. tostring(err))
+			end
+		end)
+	end
+
 	Lib.BuildGlobalSearch(FeaturesSection, FeaturesSideBar, FeaturesTabs, FeaturesViews, "CurrentFeaturesTab")
 
 	Lib.BuildEsp(VisualsScroll)
@@ -29671,30 +30144,38 @@ do
 	end)
 
 	local hitbox = { on = false, size = 6, orig = setmetatable({}, { __mode = "k" }) }
-	local function ApplyHitbox(player)
+	local function ApplyShape(player, shape)
 		local char = player.Character
 		local root = char and char:FindFirstChild("HumanoidRootPart")
 		if not root then return end
-		if hitbox.on then
-			if not hitbox.orig[root] then
-				hitbox.orig[root] = { Size = root.Size, CanCollide = root.CanCollide }
-			end
+		if not hitbox.orig[root] then
+			hitbox.orig[root] = { Size = root.Size, Shape = root.Shape }
+		end
+		if shape then
 			root.Size = Vector3.new(hitbox.size, hitbox.size, hitbox.size)
-			root.CanCollide = false
+			root.Shape = Enum.PartType.Ball
 		else
-			local original = hitbox.orig[root]
-			if original then
-				root.Size = original.Size
-				root.CanCollide = original.CanCollide
-			end
-			hitbox.orig[root] = nil
+			root.Size = hitbox.orig[root].Size
+			root.Shape = hitbox.orig[root].Shape
 		end
 	end
 	local function ApplyAllHitboxes()
 		for _, player in ipairs(Services.Players:GetPlayers()) do
-			if player ~= App.Player then pcall(ApplyHitbox, player) end
+			if player ~= App.Player then pcall(ApplyShape, player, hitbox.on) end
 		end
 	end
+	Lib.C(Services.Players.PlayerAdded, function(player)
+		if hitbox.on then
+			task.delay(2, function()
+				if hitbox.on and player.Parent then pcall(ApplyShape, player, true) end
+			end)
+		end
+	end)
+	Lib.C(Services.Players.PlayerRemoving, function(player)
+		local char = player.Character
+		local root = char and char:FindFirstChild("HumanoidRootPart")
+		if root then hitbox.orig[root] = nil end
+	end)
 	Lib.CreateSettingToggleItem(ExtraGroup, "Hitbox Expander", "Enlarges other players locally so they are easier to click", false, function(on)
 		hitbox.on = on
 		ApplyAllHitboxes()
@@ -29719,6 +30200,14 @@ do
 		hum.BodyWidthScale.Value = value
 		hum.BodyHeightScale.Value = value
 	end, true, "x", 0.05)
+
+	Lib.CreateSettingToggleItem(ExtraGroup, "Auto Item Pickup", "Automatically walks to nearby dropped items", false, function(on)
+		State.AutoItemPickup = on
+	end)
+
+	Lib.CreateSettingToggleItem(ExtraGroup, "Safe Mode", "Blocks mass-actions that change other players", true, function(on)
+		State.SafeMode = on
+	end)
 
 	Lib.BuildFavorites(Lib.FavView)
 
@@ -40718,6 +41207,10 @@ function Lib.Unload()
 	if State.Unloaded then return end
 	local wasFlying = State.Fly
 	State.Unloaded = true
+	pcall(function()
+		local e = type(getgenv) == "function" and getgenv() or _G
+		e.VeltrixHubInstance = nil
+	end)
 
 	for _, title in ipairs(Lib.FeatureToggles) do
 		local control = Lib.ToggleControls[title]
@@ -41768,6 +42261,9 @@ end
 do
 	local env = type(getgenv) == "function" and getgenv() or _G
 	if env.VeltrixHubInstance then env.VeltrixHubInstance.Ready = true end
+pcall(function()
+	Lib.Notify({ Title = "VeltrixHub", Text = "Loaded in " .. tostring(game.PlaceId) .. " | XH6", Duration = 5 })
+end)
 end
 
 ------------------------------------------------------------------
@@ -42219,6 +42715,9 @@ do
 		local function MassButton(title, fn)
 			massOrder += 1
 			GridButton(massGrid, title, function()
+				if App.State.SafeMode then
+					return Notify("Safe Mode blocks mass actions. Disable it in Features > Misc > Extra Options.", "Safe Mode")
+				end
 				local count = 0
 				for _, p in ipairs(Players:GetPlayers()) do
 					if p ~= LocalPlayer then
@@ -42567,6 +43066,8 @@ do
 			local R = Lib.Rejoin
 			if not R.Supported() then
 				rejoinStatus.Text = "Not supported by this executor"
+			elseif R.SafetyDisabled and R.Enabled then
+				rejoinStatus.Text = "Xeno safety: startup queue off. Auto-arms on teleport."
 			elseif R.Enabled then
 				rejoinStatus.Text = "Active - re-injects after teleports and server changes"
 			else
@@ -42832,13 +43333,20 @@ do
 		local function Cmd(names, handler, usage)
 			for _, name in ipairs(names) do commands[name] = { Run = handler, Usage = usage } end
 		end
+		local function SafeBlock()
+			if App.State.SafeMode then
+				LogLine("Safe Mode blocks mass actions. Disable it in Features > Misc > Extra Options.", "error")
+				return true
+			end
+			return false
+		end
 
 		Cmd({ "help" }, function()
 			LogLine("tp/bring/fling/freeze/unfreeze/spectate/kill/hide/show <player>", "ok")
 			LogLine("ws/jp <value>  |  gravity/time <value>  |  fly/noclip/anti-afk", "ok")
 			LogLine("killall/flingall/freezeall/unfreezeall/hideall/showall/healall/bringall", "ok")
 			LogLine("grant/revoke <player>  |  admins  |  rejoin  |  hop  |  who", "ok")
-			LogLine("lua <code>  |  queue/unqueue  |  copyplayers  |  clear", "ok")
+			LogLine("lua <code>  |  queue/unqueue  |  copyplayers  |  clear  |  unload", "ok")
 		end)
 		Cmd({ "who" }, function()
 			for _, player in ipairs(Players:GetPlayers()) do
@@ -42869,7 +43377,7 @@ do
 			local player = Resolve(query)
 			if player then Spectate(player) LogLine("Spectating " .. player.Name, "ok") end
 		end)
-		Cmd({ "unspectate", "stop" }, function()
+		Cmd({ "unspectate" }, function()
 			StopSpectate()
 			LogLine("Stopped spectating", "ok")
 		end)
@@ -42949,6 +43457,7 @@ do
 			LogLine(ok and "Re-inject queue cleared" or tostring(err), ok and "ok" or "error")
 		end)
 		Cmd({ "killall" }, function()
+			if SafeBlock() then return end
 			local count = 0
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then KillLocal(player) count += 1 end
@@ -42956,6 +43465,7 @@ do
 			LogLine("Killed " .. count .. " player(s) locally", "ok")
 		end)
 		Cmd({ "flingall" }, function()
+			if SafeBlock() then return end
 			local count = 0
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then FlingLocal(player) count += 1 end
@@ -42963,30 +43473,35 @@ do
 			LogLine("Flung " .. count .. " player(s) locally", "ok")
 		end)
 		Cmd({ "freezeall" }, function()
+			if SafeBlock() then return end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then SetFrozen(player, true) end
 			end
 			LogLine("Froze everyone locally", "ok")
 		end)
 		Cmd({ "unfreezeall" }, function()
+			if SafeBlock() then return end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then SetFrozen(player, false) end
 			end
 			LogLine("Unfroze everyone locally", "ok")
 		end)
 		Cmd({ "hideall" }, function()
+			if SafeBlock() then return end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then SetHidden(player, true) end
 			end
 			LogLine("Hid everyone locally", "ok")
 		end)
 		Cmd({ "showall" }, function()
+			if SafeBlock() then return end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then SetHidden(player, false) end
 			end
 			LogLine("Showed everyone locally", "ok")
 		end)
 		Cmd({ "healall" }, function()
+			if SafeBlock() then return end
 			local count = 0
 			for _, player in ipairs(Players:GetPlayers()) do
 				local _, _, hum = RootOf(player)
@@ -42995,6 +43510,7 @@ do
 			LogLine("Healed " .. count .. " player(s) locally", "ok")
 		end)
 		Cmd({ "bringall" }, function()
+			if SafeBlock() then return end
 			for _, player in ipairs(Players:GetPlayers()) do
 				if player ~= LocalPlayer then BringTo(player) end
 			end
@@ -43009,6 +43525,10 @@ do
 			end
 			pcall(copy, table.concat(lines, "\n"))
 			LogLine("Copied " .. #lines .. " player(s)", "ok")
+		end)
+		Cmd({ "unload", "stop" }, function()
+			LogLine("Unloading VeltrixHub...", "ok")
+			task.defer(function() pcall(Lib.Unload) end)
 		end)
 		Cmd({ "clear" }, function()
 			for _, child in ipairs(LogScroll:GetChildren()) do
