@@ -1,4 +1,4 @@
--- BUILD: XENO-HARDENED-9 (Fisch tab, only shows in Fisch)
+-- BUILD: XENO-HARDENED-10 (fix UI not loading + Fisch tab)
 do
 	local env = type(getgenv) == "function" and getgenv() or _G
 	local ok, busy = pcall(function()
@@ -541,6 +541,12 @@ do
 end
 Refs.OrigFOV = App.Camera and App.Camera.FieldOfView or 70
 
+function Lib.C(signal, callback)
+	local connection = signal:Connect(callback)
+	Lib.Conns[#Lib.Conns + 1] = connection
+	return connection
+end
+
 do
 	local function RefreshCamera()
 		local cam = Services.Workspace.CurrentCamera
@@ -555,12 +561,6 @@ do
 		RefreshCamera()
 	end)
 	RefreshCamera()
-end
-
-function Lib.C(signal, callback)
-	local connection = signal:Connect(callback)
-	Lib.Conns[#Lib.Conns + 1] = connection
-	return connection
 end
 
 -- Team Check that also understands games with custom team systems.
